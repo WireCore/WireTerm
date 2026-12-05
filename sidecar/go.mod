@@ -2,7 +2,7 @@ module github.com/wirecore/wireterm-op-sidecar
 
 go 1.27.0
 
-require github.com/1password/onepassword-sdk-go v0.4.1
+require github.com/1password/onepassword-sdk-go v0.5.0
 
 require (
 	github.com/dylibso/observe-sdk/go v0.0.0-20240828172851-9145d8ad07e1 // indirect
