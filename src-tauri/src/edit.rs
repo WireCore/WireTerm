@@ -78,9 +78,8 @@ impl EditStatus {
 
 /// Which program "Edit" hands the working copy to.
 ///
-/// Absent, or with an empty path, means the system's own choice — which is
-/// also the only case where nothing can be waited for: the shell opens the
-/// file and tells no-one when it is done with it.
+/// Absent, or with an empty path, means the system's own choice — on Windows
+/// worked out by [`system_edit`], elsewhere left to the frontend's opener.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorCommand {
@@ -275,8 +274,26 @@ pub fn open_editor(
     id: &str,
     stop: &Arc<AtomicBool>,
 ) -> Result<bool, String> {
-    let Some(editor) = editor.filter(|e| !e.path.trim().is_empty()) else {
-        return Ok(false);
+    let editor = match editor.filter(|e| !e.path.trim().is_empty()) {
+        Some(editor) => editor,
+        // Handed to the shell, or to Notepad as the last resort: nothing to
+        // wait for either way, as with the opener. Notepad is not waited for
+        // because on Windows 11 it hands the file to a window already open
+        // and exits — see `HANDOFF` — and the hint that would raise is about
+        // flags for an editor the user never chose.
+        #[cfg(windows)]
+        None => {
+            if !system_edit(local) {
+                let notepad = EditorCommand {
+                    path: "notepad.exe".to_string(),
+                    args: String::new(),
+                };
+                start_editor(&notepad, local)?;
+            }
+            return Ok(true);
+        }
+        #[cfg(not(windows))]
+        None => return Ok(false),
     };
     let child = start_editor(&editor, local)?;
     tauri::async_runtime::spawn(await_editor(
@@ -286,6 +303,92 @@ pub fn open_editor(
         Arc::clone(stop),
     ));
     Ok(true)
+}
+
+/// Programs that show a file rather than edit it. "Open" on an `.html` is
+/// usually one of these, and "Edit" landing in a browser is the one outcome
+/// nobody pressing it wants.
+#[cfg(windows)]
+const BROWSERS: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "iexplore.exe",
+];
+
+/// Hands the working copy to the shell for editing, without an editor of the
+/// user's own. Returns false if nothing suitable is registered, and the caller
+/// falls back to Notepad.
+///
+/// First the file type's own "edit" verb — what Explorer's "Edit" does, and
+/// for many types a different program than "open" (Paint for an image,
+/// Notepad for a `.bat`). Then "open", unless that is a browser: a file type
+/// whose only program is an editor (`.php` with Notepad++) should still go
+/// there. No dialog either way — `SEE_MASK_FLAG_NO_UI` — so a type with no
+/// program at all does not raise Windows' "How do you want to open this?".
+#[cfg(windows)]
+fn system_edit(file: &str) -> bool {
+    shell_execute("edit", file) || (!opens_in_browser(file) && shell_execute("open", file))
+}
+
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn shell_execute(verb: &str, file: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb = wide(verb);
+    let file = wide(file);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: `info` is fully initialised, and the strings it points to live
+    // until the call returns.
+    unsafe { ShellExecuteExW(&mut info) != 0 }
+}
+
+/// Whether the program registered to open this file type is a browser.
+#[cfg(windows)]
+fn opens_in_browser(file: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_EXECUTABLE};
+
+    let Some(extension) = std::path::Path::new(file).extension() else {
+        return false;
+    };
+    let extension = wide(&format!(".{}", extension.to_string_lossy()));
+    let verb = wide("open");
+    let mut buffer = [0u16; 1024];
+    let mut length = buffer.len() as u32;
+    // SAFETY: the buffer and its length match, and both strings are
+    // NUL-terminated and outlive the call.
+    let result = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            extension.as_ptr(),
+            verb.as_ptr(),
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return false;
+    }
+    let used = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let program = String::from_utf16_lossy(&buffer[..used]).to_lowercase();
+    BROWSERS.iter().any(|browser| program.ends_with(browser))
 }
 
 /// Waits for a started editor and ends the edit when it closes.
