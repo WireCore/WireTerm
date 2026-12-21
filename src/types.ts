@@ -839,6 +839,8 @@ export type Transfer = {
   elapsed?: number;
   /** `performance.now()` when its byte count last moved, to tell a stall. */
   movedAt?: number;
+  /** Failed because the connection went away; picked up again on resuming. */
+  lost?: boolean;
 };
 
 // ---- Permissions ------------------------------------------------------------

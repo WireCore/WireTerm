@@ -18,5 +18,6 @@
   "removeCancelled": "Deletion cancelled — what was already deleted stays deleted.",
   "chmodCancelled": "Cancelled after {n} entries — the rest was left unchanged.",
   "chmodFailed": "{failed} of {total} entries were left unchanged: {reason}",
-  "unknownReason": "reason unknown"
+  "unknownReason": "reason unknown",
+  "connectionLost": "The connection to the server was lost."
 }

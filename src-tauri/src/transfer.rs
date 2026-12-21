@@ -28,6 +28,13 @@ use tokio::sync::Mutex;
 /// "failed" by it, and only the latter is worth showing an error for.
 pub const CANCELLED: &str = "transfer:cancelled";
 
+/// What a transfer fails with when the connection under it is gone, ahead of
+/// the error itself.
+///
+/// The frontend stops starting further transfers on it — each would only wait
+/// for its own timeout — and offers to reconnect and carry on instead.
+pub const CONNECTION_LOST: &str = "transfer:connection-lost";
+
 /// How much is moved between progress reports.
 ///
 /// Not how much is read or written at once — both protocols move far larger

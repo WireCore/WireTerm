@@ -24,7 +24,15 @@ import {
   remoteKind,
   type Space,
 } from "../remote";
-import { CANCELLED, candidateName, formatDate, join, joinLocal, joinRemote } from "../sftp";
+import {
+  CANCELLED,
+  CONNECTION_LOST,
+  candidateName,
+  formatDate,
+  join,
+  joinLocal,
+  joinRemote,
+} from "../sftp";
 import { transferSettings } from "../transfer-settings";
 import {
   newId,
@@ -1131,6 +1139,36 @@ function dismiss(id: string) {
 let running = 0;
 
 /**
+ * The connection went away under a transfer — a VPN switched on or off, a
+ * laptop that slept. Nothing further is started then: every queued file would
+ * only wait for its own timeout and fail with the same sentence. The queue
+ * says so and offers to reconnect; what failed that way is picked up again
+ * from where it stopped (its `.wtpart` fragment).
+ */
+const interrupted = ref(false);
+const resuming = ref(false);
+const resumeError = ref("");
+
+async function resume() {
+  if (resuming.value) return;
+  resuming.value = true;
+  resumeError.value = "";
+  try {
+    // Checks the session and opens a new one if it is dead; see `sftp_connect`.
+    await api.connect(props.settings);
+    interrupted.value = false;
+    for (const transfer of transfers.value) {
+      if (transfer.lost) retry(transfer.id);
+    }
+    pump();
+  } catch (e) {
+    resumeError.value = String(e);
+  } finally {
+    resuming.value = false;
+  }
+}
+
+/**
  * Starts transfers until as many are running as the settings allow.
  *
  * Called whenever that could have changed — a batch arriving, a worker
@@ -1138,7 +1176,7 @@ let running = 0;
  * workers once and for all.
  */
 function pump() {
-  while (running < transferSettings.maxParallel && nextWaiting(false)) {
+  while (!interrupted.value && running < transferSettings.maxParallel && nextWaiting(false)) {
     running += 1;
     void worker().finally(() => {
       running -= 1;
@@ -1163,6 +1201,7 @@ watch(() => transferSettings.maxParallel, pump);
  */
 async function worker() {
   for (;;) {
+    if (interrupted.value) return;
     const next = nextWaiting(true);
     if (!next) return;
     await run(next);
@@ -1194,8 +1233,13 @@ async function run(transfer: Transfer) {
   } catch (e) {
     const message = String(e);
     const stopped = message.includes(CANCELLED);
+    const lost = message.includes(CONNECTION_LOST);
     transfer.status = stopped ? "cancelled" : "error";
-    if (!stopped) transfer.error = message;
+    if (!stopped) transfer.error = lost ? t("FileBrowser.connectionLost") : message;
+    if (lost) {
+      transfer.lost = true;
+      interrupted.value = true;
+    }
   } finally {
     transfer.elapsed = performance.now() - (transfer.startedAt ?? performance.now());
   }
@@ -1227,6 +1271,7 @@ function retry(id: string) {
   transfer.startedAt = undefined;
   transfer.elapsed = undefined;
   transfer.error = undefined;
+  transfer.lost = undefined;
   waiting.push(transfer);
   pump();
 }
@@ -1650,12 +1695,14 @@ onBeforeUnmount(() => {
       :completed="completed"
       :completed-bytes="completedBytes"
       :scanned="scan.active ? scan.files : null"
+      :interruption="interrupted ? { busy: resuming, error: resumeError } : null"
       :style="queueStyle"
       @cancel="cancel"
       @retry="retry"
       @dismiss="dismiss"
       @cancel-all="cancelAll"
       @hold="hold"
+      @resume="resume"
     />
 
     <!--

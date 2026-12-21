@@ -40,7 +40,7 @@ use crate::resume::{Partial, Partials};
 use crate::ssh::{Transport, Transports};
 use crate::storage::SshSettings;
 use crate::transfer::{
-    Job, Reporter, Transfers, CANCELLED, CHUNK, PROGRESS_INTERVAL, WORKING_SUFFIX,
+    Job, Reporter, Transfers, CANCELLED, CHUNK, CONNECTION_LOST, PROGRESS_INTERVAL, WORKING_SUFFIX,
 };
 
 /// Per request, not per transfer. The default of ten seconds is tight on a
@@ -630,6 +630,33 @@ async fn remove_tree(
 }
 
 // ---- Transfers -------------------------------------------------------------
+
+/// How long a session gets to prove it is still there after a transfer failed.
+const PROBE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Marks a failed transfer whose session no longer answers.
+///
+/// A failure says nothing about why: a full disk and a network that went away
+/// both arrive as an error from some request. Asking the server something
+/// trivial tells them apart, and only the second is worth stopping the queue
+/// for. A cancelled transfer is left as it is.
+async fn classify(sftp: &SftpSession, result: Result<u64, String>) -> Result<u64, String> {
+    match result {
+        Err(message) if message != CANCELLED => {
+            let alive = matches!(
+                tokio::time::timeout(PROBE, sftp.canonicalize(".")).await,
+                Ok(Ok(_))
+            );
+            Err(if alive {
+                message
+            } else {
+                format!("{CONNECTION_LOST} {message}")
+            })
+        }
+        other => other,
+    }
+}
+
 //
 // What a transfer looks like from the outside — progress, cancelling, the
 // `.wtpart` file — is the same over either protocol and lives in
@@ -815,7 +842,7 @@ pub async fn sftp_download(
     };
     let result = download(&app, &sftp, &partials, &cancel, &job).await;
     transfers.finish(&transfer_id).await;
-    result
+    classify(&sftp, result).await
 }
 
 /// Sends one file, reporting as it goes.
@@ -1012,7 +1039,7 @@ pub async fn sftp_upload(
     };
     let result = upload(&app, &sftp, &partials, &cancel, &job).await;
     transfers.finish(&transfer_id).await;
-    result
+    classify(&sftp, result).await
 }
 
 /// Throws away what a stopped transfer left behind.

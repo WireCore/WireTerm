@@ -12,6 +12,9 @@ import { intlLocale } from "./i18n";
 /** What a download or upload rejects with when it was stopped. */
 export const CANCELLED = "transfer:cancelled";
 
+/** Put ahead of the error when the connection under a transfer is gone. */
+export const CONNECTION_LOST = "transfer:connection-lost";
+
 /**
  * Binary multiples, labelled as such. A file manager that says "MB" and means
  * 1 048 576 bytes disagrees with the size the operating system shows for the

@@ -18,5 +18,6 @@
   "removeCancelled": "Löschen abgebrochen — was schon gelöscht war, bleibt gelöscht.",
   "chmodCancelled": "Abgebrochen nach {n} Einträgen — der Rest blieb unverändert.",
   "chmodFailed": "{failed} von {total} Einträgen blieben unverändert: {reason}",
-  "unknownReason": "Grund unbekannt"
+  "unknownReason": "Grund unbekannt",
+  "connectionLost": "Die Verbindung zum Server ist abgerissen."
 }

@@ -44,6 +44,9 @@ use crate::secret::{self, Cache, Prompts};
 use crate::storage::{Probe, RemoteSystem, SshAuth, SshSettings};
 use crate::vault;
 
+/// How long the server may be silent before a keepalive is sent; see `authenticate`.
+const KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(15);
+
 fn data_event(session_id: &str) -> String {
     format!("ssh:data:{session_id}")
 }
@@ -799,7 +802,16 @@ async fn authenticate(
         remote_targets,
     };
 
-    let config = Arc::new(client::Config::default());
+    // Keepalives, so a connection whose network went away is noticed. Switching
+    // a VPN on or off leaves the TCP connection open with nothing behind it:
+    // without these the terminal and every transfer on it would just wait,
+    // and reconnecting would reuse the dead connection. With them it is
+    // closed after about a minute of silence (three unanswered keepalives),
+    // and the next use logs in again.
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(KEEPALIVE),
+        ..client::Config::default()
+    });
     let connected = match through {
         // A proxy only counts for the first hop: everything after that is set
         // up by the jump host.

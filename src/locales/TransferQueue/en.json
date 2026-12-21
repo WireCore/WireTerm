@@ -26,5 +26,7 @@
   "dismiss": "Discard",
   "dismissTitle": "Discard — also removes the partial fragment",
   "scanning": "Reading folders … no files found yet | Reading folders … {n} file found | Reading folders … {n} files found",
-  "empty": "Drag files to the other side — or double-click."
+  "empty": "Drag files to the other side — or double-click.",
+  "interrupted": "The connection to the server was lost, so the transfers are paused. What has arrived is kept, and each file carries on from where it stopped.",
+  "resume": "Reconnect and continue"
 }

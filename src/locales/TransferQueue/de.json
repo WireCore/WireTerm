@@ -26,5 +26,7 @@
   "dismiss": "Verwerfen",
   "dismissTitle": "Verwerfen — entfernt auch das angefangene Bruchstück",
   "scanning": "Ordner werden gelesen … noch keine Dateien | Ordner werden gelesen … {n} Datei gefunden | Ordner werden gelesen … {n} Dateien gefunden",
-  "empty": "Dateien auf die andere Seite ziehen — oder doppelklicken."
+  "empty": "Dateien auf die andere Seite ziehen — oder doppelklicken.",
+  "interrupted": "Die Verbindung zum Server ist abgerissen, die Übertragungen sind angehalten. Was angekommen ist, bleibt erhalten; jede Datei macht dort weiter, wo sie stehen geblieben ist.",
+  "resume": "Neu verbinden und fortsetzen"
 }

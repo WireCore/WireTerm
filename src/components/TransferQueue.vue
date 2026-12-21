@@ -36,6 +36,11 @@ const props = defineProps<{
    * show, and this is what says that work has started anyway.
    */
   scanned: number | null;
+  /**
+   * Set while the connection is gone and the queue has stopped: whether a
+   * reconnect is running, and why the last one failed.
+   */
+  interruption: { busy: boolean; error: string } | null;
 }>();
 
 const emit = defineEmits<{
@@ -45,6 +50,8 @@ const emit = defineEmits<{
   cancelAll: [];
   /** The pointer is over the rows (true) or has left them; see `hold` above. */
   hold: [held: boolean];
+  /** Reconnect and carry on with what the lost connection left behind. */
+  resume: [];
   "update:collapsed": [collapsed: boolean];
 }>();
 const { t } = useI18n();
@@ -241,6 +248,16 @@ function barText(transfer: Transfer): string {
         {{ t("TransferQueue.cancelAll") }}
       </Button>
     </header>
+
+    <Alert v-if="interruption" class="interrupted" status="warn" variant="simple" size="sm">
+      {{ t("TransferQueue.interrupted") }}
+      <template v-if="interruption.error"><br />{{ interruption.error }}</template>
+      <template #actions>
+        <Button variant="outline" size="sm" :disabled="interruption.busy" @click="emit('resume')">
+          {{ t("TransferQueue.resume") }}
+        </Button>
+      </template>
+    </Alert>
 
     <p v-if="!collapsed && scanned !== null" class="scanning">
       <Spinner size="sm" />
@@ -486,6 +503,11 @@ function barText(transfer: Transfer): string {
 .failure {
   padding: 0.25rem 0.6rem;
   word-break: break-word;
+}
+
+.interrupted {
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--color-line);
 }
 
 .scanning {
