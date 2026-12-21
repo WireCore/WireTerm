@@ -20,16 +20,28 @@ export const CANCELLED = "transfer:cancelled";
 const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
 
 /** In the UI language, built once per language. */
-const formats: Record<string, { decimal: Intl.NumberFormat; timestamp: Intl.DateTimeFormat }> = {};
+const formats: Record<
+  string,
+  { decimal: Intl.NumberFormat; precise: Intl.NumberFormat; timestamp: Intl.DateTimeFormat }
+> = {};
 
 function format() {
   return (formats[intlLocale.value] ??= {
     decimal: new Intl.NumberFormat(intlLocale.value, { maximumFractionDigits: 1 }),
+    precise: new Intl.NumberFormat(intlLocale.value, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }),
     timestamp: new Intl.DateTimeFormat(intlLocale.value, { dateStyle: "short", timeStyle: "short" }),
   });
 }
 
-export function formatBytes(bytes: number): string {
+/**
+ * `precise` shows two decimals, always: what a running transfer has moved so
+ * far. One decimal of a GiB is a hundred MiB, and a figure that stands still
+ * that long looks like a transfer that has stopped.
+ */
+export function formatBytes(bytes: number, precise = false): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "–";
   if (bytes < 1024) return `${bytes} B`;
   let value = bytes;
@@ -38,7 +50,8 @@ export function formatBytes(bytes: number): string {
     value /= 1024;
     unit += 1;
   }
-  return `${format().decimal.format(value)} ${UNITS[unit]}`;
+  const number = precise ? format().precise : format().decimal;
+  return `${number.format(value)} ${UNITS[unit]}`;
 }
 
 export function formatSpeed(bytesPerSecond: number): string {

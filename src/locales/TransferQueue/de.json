@@ -11,6 +11,8 @@
   "cancelAll": "Alles abbrechen",
   "download": "Herunterladen",
   "upload": "Hochladen",
+  "stalled": "steht seit {time}",
+  "stalledTitle": "Seit einer Weile kommt nichts mehr an. Die Verbindung ist womöglich weg; die Übertragung schlägt fehl, sobald der Server nicht mehr antwortet.",
   "percent": "{value} %",
   "status": {
     "queued": "wartet",

@@ -837,6 +837,8 @@ export type Transfer = {
   startedAt?: number;
   /** How long it ran, in milliseconds. Set once it has ended. */
   elapsed?: number;
+  /** `performance.now()` when its byte count last moved, to tell a stall. */
+  movedAt?: number;
 };
 
 // ---- Permissions ------------------------------------------------------------

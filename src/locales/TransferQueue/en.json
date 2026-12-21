@@ -11,6 +11,8 @@
   "cancelAll": "Cancel all",
   "download": "Download",
   "upload": "Upload",
+  "stalled": "stalled for {time}",
+  "stalledTitle": "Nothing has arrived for a while. The connection may be gone; the transfer fails once the server stops answering.",
   "percent": "{value}%",
   "status": {
     "queued": "waiting",

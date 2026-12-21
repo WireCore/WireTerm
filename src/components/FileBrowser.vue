@@ -1008,6 +1008,7 @@ async function worker() {
 async function run(transfer: Transfer) {
   transfer.status = "running";
   transfer.startedAt = performance.now();
+  transfer.movedAt = transfer.startedAt;
   transfer.transferred = 0;
   transfer.elapsed = undefined;
   transfer.error = undefined;
@@ -1281,6 +1282,7 @@ onMounted(async () => {
     (event) => {
       const transfer = transfers.value.find((entry) => entry.id === event.payload.id);
       if (!transfer) return;
+      if (event.payload.transferred !== transfer.transferred) transfer.movedAt = performance.now();
       transfer.transferred = event.payload.transferred;
       if (!transfer.size && event.payload.total) transfer.size = event.payload.total;
     },

@@ -89,6 +89,22 @@ function speed(transfer: Transfer): number {
   return millis > 250 ? (transfer.transferred / millis) * 1000 : 0;
 }
 
+/**
+ * How long a running transfer has gone without a byte arriving, once that is
+ * long enough to mention — null otherwise.
+ *
+ * A connection that has gone away (a VPN switched on or off under it) does
+ * not fail at once: the transfer simply stops moving until the server stops
+ * answering. Without this the row looks the same as one that is fine.
+ */
+const STALL = 10_000;
+
+function stalled(transfer: Transfer): number | null {
+  if (transfer.status !== "running" || transfer.movedAt === undefined) return null;
+  const quiet = now.value - transfer.movedAt;
+  return quiet >= STALL ? quiet : null;
+}
+
 /** null where there is nothing to go on — no size, or not moving yet. */
 function remaining(transfer: Transfer): number | null {
   if (transfer.status !== "running" || !transfer.size) return null;
@@ -184,11 +200,18 @@ function barText(transfer: Transfer): string {
         />
 
         <span class="figure">
-          {{ formatBytes(transfer.transferred) }}
-          <span v-if="transfer.size" class="muted">/ {{ formatBytes(transfer.size) }}</span>
+          {{ formatBytes(transfer.transferred, true) }}
+          <span v-if="transfer.size" class="muted">/ {{ formatBytes(transfer.size, true) }}</span>
         </span>
 
-        <span class="figure muted">{{
+        <span
+          v-if="stalled(transfer) !== null"
+          class="figure stalled"
+          :title="t('TransferQueue.stalledTitle')"
+        >
+          {{ t("TransferQueue.stalled", { time: formatDuration(stalled(transfer) ?? 0) }) }}
+        </span>
+        <span v-else class="figure muted">{{
           transfer.status === "running" ? formatSpeed(speed(transfer)) : ""
         }}</span>
 
@@ -310,7 +333,7 @@ function barText(transfer: Transfer): string {
 
 .row {
   display: grid;
-  grid-template-columns: 1.1rem minmax(6rem, 1fr) minmax(7rem, 1.4fr) 10rem 6.5rem 9rem 4rem;
+  grid-template-columns: 1.1rem minmax(6rem, 1fr) minmax(7rem, 1.4fr) 11rem 7.5rem 9rem 4rem;
   align-items: center;
   gap: 0.55rem;
   padding: 0.2rem 0.6rem;
@@ -340,6 +363,10 @@ function barText(transfer: Transfer): string {
 
 .muted {
   color: var(--color-muted);
+}
+
+.stalled {
+  color: var(--color-warn);
 }
 
 /* Right-aligned so the one button of a running row sits where the second of a
