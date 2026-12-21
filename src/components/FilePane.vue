@@ -260,7 +260,19 @@ function rowAt(target: EventTarget | null): number {
 
 function onClick(event: MouseEvent) {
   const index = rowAt(event.target);
-  if (index >= 0) pick(index, event);
+  if (index >= 0) {
+    pick(index, event);
+    return;
+  }
+  // The click that ends a rubber band lands wherever the pointer was let go;
+  // it must not undo what the band just selected.
+  if (dragged) {
+    dragged = false;
+    return;
+  }
+  // Empty space lets go of the selection, as in every file manager — except
+  // with Ctrl held, which is the gesture for adding to it.
+  if (!event.ctrlKey) clear();
 }
 
 function onDoubleClick(event: MouseEvent) {
@@ -341,9 +353,15 @@ function onPointerDown(event: PointerEvent) {
   // Left button only: the right one opens the menu, and the thumb buttons
   // navigate.
   if (event.button !== 0) return;
-  // The empty space below the rows has nothing to drag.
+  // Only the icon and the name pick an entry up, as in Explorer's detail view.
+  // Anywhere else — the empty space below the rows, or a row's other columns —
+  // starts a rubber band instead; a click there still selects the row.
   const index = rowAt(event.target);
-  if (index < 0) return;
+  const onItem = (event.target as Element | null)?.closest(".icon, .label");
+  if (index < 0 || !onItem) {
+    startBand(event);
+    return;
+  }
   pressed = { x: event.clientX, y: event.clientY, index };
 
   // Watched on the window, not on the list.
@@ -391,6 +409,114 @@ function endPress() {
 }
 
 onBeforeUnmount(endPress);
+
+// ---- Rubber band ------------------------------------------------------------
+
+/**
+ * The rectangle being drawn, in the list's content coordinates — so it stays
+ * anchored to the rows when the list scrolls under it.
+ */
+const band = ref<{ left: number; top: number; width: number; height: number } | null>(null);
+
+/** Where the band was started, and what was selected before it (with Ctrl). */
+let banding: {
+  x: number;
+  y: number;
+  clientX: number;
+  clientY: number;
+  base: Set<string>;
+  active: boolean;
+} | null = null;
+
+/** A point on screen, in the list's content coordinates. */
+function contentPoint(list: HTMLElement, clientX: number, clientY: number) {
+  const box = list.getBoundingClientRect();
+  return { x: clientX - box.left + list.scrollLeft, y: clientY - box.top + list.scrollTop };
+}
+
+function startBand(event: PointerEvent) {
+  const list = listEl.value;
+  if (!list) return;
+  const start = contentPoint(list, event.clientX, event.clientY);
+  banding = {
+    ...start,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    base: event.ctrlKey ? new Set(selected.value) : new Set(),
+    active: false,
+  };
+  window.addEventListener("pointermove", onBandMove);
+  window.addEventListener("pointerup", endBand);
+  window.addEventListener("pointercancel", endBand);
+}
+
+function onBandMove(event: PointerEvent) {
+  const list = listEl.value;
+  if (!banding || !list) return;
+  if (
+    !banding.active &&
+    Math.abs(event.clientX - banding.clientX) < DRAG_THRESHOLD &&
+    Math.abs(event.clientY - banding.clientY) < DRAG_THRESHOLD
+  ) {
+    return;
+  }
+  banding.active = true;
+  banding.clientX = event.clientX;
+  banding.clientY = event.clientY;
+
+  // Near an edge the list moves along, so the band can reach rows that are
+  // not on screen yet; the scroll event below redraws it.
+  const box = list.getBoundingClientRect();
+  if (event.clientY < box.top + SCROLL_EDGE) list.scrollTop -= SCROLL_STEP;
+  else if (event.clientY > box.bottom - SCROLL_EDGE) list.scrollTop += SCROLL_STEP;
+
+  drawBand();
+}
+
+/** Redraws the band from the last pointer position and selects what it covers. */
+function drawBand() {
+  const list = listEl.value;
+  if (!banding?.active || !list) return;
+  const end = contentPoint(list, banding.clientX, banding.clientY);
+  const top = Math.min(banding.y, end.y);
+  const bottom = Math.max(banding.y, end.y);
+  band.value = {
+    left: Math.min(banding.x, end.x),
+    top,
+    width: Math.abs(end.x - banding.x),
+    height: bottom - top,
+  };
+
+  // Every row is as tall as the first and they follow one another, so which
+  // ones the band covers is arithmetic rather than a measurement of each —
+  // a directory of ten thousand files would otherwise be measured on every
+  // move. Rows span the whole width, so only the vertical extent counts.
+  const chosenNow = new Set(banding.base);
+  const first = list.querySelector<HTMLElement>("[data-path]");
+  const count = entries.value.length;
+  if (first && count) {
+    const height = first.offsetHeight || 1;
+    const from = Math.max(0, Math.floor((top - first.offsetTop) / height));
+    const to = Math.min(count - 1, Math.floor((bottom - first.offsetTop) / height));
+    for (let i = from; i <= to; i += 1) chosenNow.add(entries.value[i].path);
+  }
+  choose(chosenNow);
+}
+
+function endBand() {
+  if (banding?.active) {
+    // The click that follows lands on whatever is under the pointer now.
+    dragged = true;
+    anchor.value = -1;
+  }
+  banding = null;
+  band.value = null;
+  window.removeEventListener("pointermove", onBandMove);
+  window.removeEventListener("pointerup", endBand);
+  window.removeEventListener("pointercancel", endBand);
+}
+
+onBeforeUnmount(endBand);
 
 /**
  * What a drop at this point would land on, and null if the point is not over
@@ -714,6 +840,7 @@ function onKeydown(event: KeyboardEvent) {
       @click="onClick"
       @dblclick="onDoubleClick"
       @pointerdown="onPointerDown"
+      @scroll="drawBand"
     >
       <!--
         `data-dir` is what a drag reads to find the folder under the pointer:
@@ -746,6 +873,17 @@ function onKeydown(event: KeyboardEvent) {
         :title="t('FilePane.empty')"
         size="sm"
       />
+
+      <div
+        v-if="band"
+        class="band"
+        :style="{
+          left: `${band.left}px`,
+          top: `${band.top}px`,
+          width: `${band.width}px`,
+          height: `${band.height}px`,
+        }"
+      ></div>
     </div>
     </ContextMenu>
 
@@ -940,12 +1078,25 @@ function onKeydown(event: KeyboardEvent) {
   font-size: 0.7em;
 }
 
+/* Positioned, so the rows' `offsetTop` and the rubber band are measured from
+   the top of the list's content. */
 .list {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
   outline: none;
   font-size: 0.9rem;
+  user-select: none;
+}
+
+.band {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: var(--accent-dim);
+  opacity: 0.6;
 }
 
 .list:focus-visible {
