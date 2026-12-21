@@ -25,5 +25,6 @@
   "retryTitle": "Noch einmal versuchen — setzt fort, was schon übertragen ist",
   "dismiss": "Verwerfen",
   "dismissTitle": "Verwerfen — entfernt auch das angefangene Bruchstück",
+  "scanning": "Ordner werden gelesen … noch keine Dateien | Ordner werden gelesen … {n} Datei gefunden | Ordner werden gelesen … {n} Dateien gefunden",
   "empty": "Dateien auf die andere Seite ziehen — oder doppelklicken."
 }

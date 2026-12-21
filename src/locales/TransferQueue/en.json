@@ -25,5 +25,6 @@
   "retryTitle": "Try again — continues from what has already been transferred",
   "dismiss": "Discard",
   "dismissTitle": "Discard — also removes the partial fragment",
+  "scanning": "Reading folders … no files found yet | Reading folders … {n} file found | Reading folders … {n} files found",
   "empty": "Drag files to the other side — or double-click."
 }

@@ -680,6 +680,47 @@ const emptyPlan = (): Plan => ({
   dirOf: new Map(),
 });
 
+/**
+ * Folders being read before their files can be queued.
+ *
+ * A dropped WordPress tree is a thousand directories, each listed one after
+ * the other before the first file is queued — so for a while the queue had
+ * nothing to show and looked as if nothing had started. This is what it shows
+ * instead: that folders are being read, and how many files have turned up.
+ */
+const scan = reactive({ active: 0, files: 0, cancelled: false });
+
+/** What a walk throws when "Cancel all" stops it; never shown. */
+const SCAN_CANCELLED = "scan:cancelled";
+
+/** Counts one file found, and stops the walk if it was cancelled meanwhile. */
+function found() {
+  if (scan.cancelled) throw new Error(SCAN_CANCELLED);
+  scan.files += 1;
+}
+
+/**
+ * Runs one walk with the indicator up. Returns false if it was cancelled, in
+ * which case nothing it collected is queued: half a folder is not what anyone
+ * meant by starting it, and less still by cancelling it.
+ */
+async function scanning(walk: () => Promise<void>): Promise<boolean> {
+  scan.active += 1;
+  try {
+    await walk();
+    return true;
+  } catch (e) {
+    if (String(e).includes(SCAN_CANCELLED)) return false;
+    throw e;
+  } finally {
+    scan.active -= 1;
+    if (!scan.active) {
+      scan.files = 0;
+      scan.cancelled = false;
+    }
+  }
+}
+
 /** A path below `base`, which is what says where a nested conflict is. */
 function relative(base: string, path: string): string {
   return path.startsWith(base) ? path.slice(base.length).replace(/^[\\/]+/, "") : path;
@@ -724,6 +765,7 @@ async function walkRemote(
       await walkRemote(entry.path, next, plan, seen, base);
       continue;
     }
+    found();
     const clash = present.get(entry.name);
     if (clash) {
       plan.conflicts.push(conflictOf(next, relative(base, next), entry, clash));
@@ -757,6 +799,7 @@ async function walkLocal(
       await walkLocal(entry.path, next, plan, seen, base);
       continue;
     }
+    found();
     const clash = present.get(entry.name);
     if (clash) {
       plan.conflicts.push(conflictOf(next, relative(base, next), entry, clash));
@@ -821,13 +864,16 @@ async function download(entries: FileEntry[], target = local.value?.path) {
   const plan = emptyPlan();
   const seen = new Set<string>();
   try {
-    for (const entry of entries) {
-      const name = resolved.names.get(entry.path);
-      if (name === undefined) continue; // "Skip"
-      const into = joinLocal(target, name);
-      if (entry.isDir) await walkRemote(entry.path, into, plan, seen, target);
-      else plan.transfers.push(queued("download", name, into, entry.path, entry.size));
-    }
+    const whole = await scanning(async () => {
+      for (const entry of entries) {
+        const name = resolved.names.get(entry.path);
+        if (name === undefined) continue; // "Skip"
+        const into = joinLocal(target, name);
+        if (entry.isDir) await walkRemote(entry.path, into, plan, seen, target);
+        else plan.transfers.push(queued("download", name, into, entry.path, entry.size));
+      }
+    });
+    if (!whole) return;
     remoteError.value = "";
   } catch (e) {
     // Whatever was collected before the failure is still worth transferring;
@@ -845,13 +891,16 @@ async function upload(entries: FileEntry[], target = remote.value?.path) {
   const plan = emptyPlan();
   const seen = new Set<string>();
   try {
-    for (const entry of entries) {
-      const name = resolved.names.get(entry.path);
-      if (name === undefined) continue;
-      const into = joinRemote(target, name);
-      if (entry.isDir) await walkLocal(entry.path, into, plan, seen, target);
-      else plan.transfers.push(queued("upload", name, entry.path, into, entry.size));
-    }
+    const whole = await scanning(async () => {
+      for (const entry of entries) {
+        const name = resolved.names.get(entry.path);
+        if (name === undefined) continue;
+        const into = joinRemote(target, name);
+        if (entry.isDir) await walkLocal(entry.path, into, plan, seen, target);
+        else plan.transfers.push(queued("upload", name, entry.path, into, entry.size));
+      }
+    });
+    if (!whole) return;
     localError.value = "";
   } catch (e) {
     localError.value = String(e);
@@ -1050,6 +1099,7 @@ function cancel(id: string) {
 }
 
 function cancelAll() {
+  if (scan.active) scan.cancelled = true;
   for (const transfer of transfers.value) {
     if (transfer.status === "queued" || transfer.status === "running") cancel(transfer.id);
   }
@@ -1475,6 +1525,7 @@ onBeforeUnmount(() => {
       :transfers="transfers"
       :completed="completed"
       :completed-bytes="completedBytes"
+      :scanned="scan.active ? scan.files : null"
       :style="queueStyle"
       @cancel="cancel"
       @retry="retry"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Alert, Badge, Button, IconButton, Progress } from "@wirecore/wirelayer-vue";
+import { Alert, Badge, Button, IconButton, Progress, Spinner } from "@wirecore/wirelayer-vue";
 import { ChevronDown, ChevronRight, RotateCw, X } from "@lucide/vue";
 import { formatBytes, formatDuration, formatSpeed } from "../sftp";
 import type { Transfer } from "../types";
@@ -30,6 +30,12 @@ const props = defineProps<{
    * is only its header and must not hold on to the height it was dragged to.
    */
   collapsed: boolean;
+  /**
+   * Files found so far while folders are read for a transfer, or null when
+   * nothing is being read. Until the walk is done there is nothing queued to
+   * show, and this is what says that work has started anyway.
+   */
+  scanned: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -227,12 +233,17 @@ function barText(transfer: Transfer): string {
       <Button
         variant="text"
         size="xs"
-        :disabled="!counts.running && !counts.queued"
+        :disabled="!counts.running && !counts.queued && scanned === null"
         @click="emit('cancelAll')"
       >
         {{ t("TransferQueue.cancelAll") }}
       </Button>
     </header>
+
+    <p v-if="!collapsed && scanned !== null" class="scanning">
+      <Spinner size="sm" />
+      {{ t("TransferQueue.scanning", { n: scanned }, scanned) }}
+    </p>
 
     <div v-if="!collapsed" ref="rowsEl" class="rows" @scroll="measure">
       <div class="spacer-rows" :style="{ height: `${transfers.length * rowHeight}px` }">
@@ -329,7 +340,7 @@ function barText(transfer: Transfer): string {
         </div>
       </div>
 
-      <p v-if="!transfers.length" class="empty">
+      <p v-if="!transfers.length && scanned === null" class="empty">
         {{ t("TransferQueue.empty") }}
       </p>
     </div>
@@ -464,6 +475,17 @@ function barText(transfer: Transfer): string {
 .failure {
   padding: 0.25rem 0.6rem;
   word-break: break-word;
+}
+
+.scanning {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.85rem;
+  color: var(--color-muted);
+  border-bottom: 1px solid var(--color-line);
 }
 
 .more-failures {
