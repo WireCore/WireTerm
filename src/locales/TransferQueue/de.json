@@ -20,6 +20,7 @@
     "error": "fehlgeschlagen",
     "cancelled": "abgebrochen"
   },
+  "moreFailures": "… und {n} weitere fehlgeschlagen",
   "retry": "Noch einmal versuchen",
   "retryTitle": "Noch einmal versuchen — setzt fort, was schon übertragen ist",
   "dismiss": "Verwerfen",

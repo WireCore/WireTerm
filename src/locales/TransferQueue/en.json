@@ -20,6 +20,7 @@
     "error": "failed",
     "cancelled": "cancelled"
   },
+  "moreFailures": "… and {n} more failed",
   "retry": "Try again",
   "retryTitle": "Try again — continues from what has already been transferred",
   "dismiss": "Discard",

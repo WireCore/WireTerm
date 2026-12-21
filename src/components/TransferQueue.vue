@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Alert, Badge, Button, IconButton, Progress } from "@wirecore/wirelayer-vue";
 import { ChevronDown, ChevronRight, RotateCw, X } from "@lucide/vue";
@@ -68,6 +68,69 @@ const counts = computed(() => {
 });
 
 const idle = computed(() => !props.transfers.length && props.completed === 0);
+
+// ---- Only the rows on screen ------------------------------------------------
+//
+// A dropped WordPress tree is ten thousand rows, each with a progress bar and
+// buttons. Drawing all of them made scrolling and hovering crawl, and every
+// tick of the clock above redrew the lot. Every row is the same height, so
+// which ones are on screen is arithmetic: only those are drawn, inside a
+// spacer as tall as the whole list.
+
+/** Drawn above and below what is visible, so a fast scroll does not show gaps. */
+const OVERSCAN = 8;
+
+const rowsEl = ref<HTMLElement>();
+const scrollTop = ref(0);
+const viewport = ref(0);
+/** Measured from a drawn row; the CSS sets it, this only reads it back. */
+const rowHeight = ref(30);
+
+let observer: ResizeObserver | undefined;
+
+function measure() {
+  const el = rowsEl.value;
+  if (!el) return;
+  scrollTop.value = el.scrollTop;
+  viewport.value = el.clientHeight;
+  const row = el.querySelector<HTMLElement>(".row");
+  if (row?.offsetHeight) rowHeight.value = row.offsetHeight;
+}
+
+onMounted(() => {
+  observer = new ResizeObserver(measure);
+  watch(
+    rowsEl,
+    (el, old) => {
+      if (old) observer?.unobserve(old);
+      if (el) {
+        observer?.observe(el);
+        void nextTick(measure);
+      }
+    },
+    { immediate: true },
+  );
+});
+
+onBeforeUnmount(() => observer?.disconnect());
+
+const first = computed(() =>
+  Math.max(0, Math.floor(scrollTop.value / rowHeight.value) - OVERSCAN),
+);
+
+const visible = computed(() => {
+  const count = Math.ceil(viewport.value / rowHeight.value) + OVERSCAN * 2;
+  return props.transfers.slice(first.value, first.value + count);
+});
+
+/**
+ * At most a few errors spelled out below the rows. A connection that drops
+ * under a folder of thousands fails every one of them with the same sentence,
+ * and thousands of alerts would bury the queue they are meant to explain.
+ */
+const SHOWN_FAILURES = 3;
+
+const failures = computed(() => props.transfers.filter((entry) => entry.error));
 
 /** How long a transfer has been going: frozen once it has ended. */
 function elapsed(transfer: Transfer): number {
@@ -171,95 +234,99 @@ function barText(transfer: Transfer): string {
       </Button>
     </header>
 
-    <div v-if="!collapsed" class="rows">
-      <div v-for="transfer in transfers" :key="transfer.id" class="row">
-        <span
-          class="dir"
-          :title="transfer.direction === 'download' ? t('TransferQueue.download') : t('TransferQueue.upload')"
-        >
-          {{ transfer.direction === "download" ? "↓" : "↑" }}
-        </span>
+    <div v-if="!collapsed" ref="rowsEl" class="rows" @scroll="measure">
+      <div class="spacer-rows" :style="{ height: `${transfers.length * rowHeight}px` }">
+        <div class="window" :style="{ transform: `translateY(${first * rowHeight}px)` }">
+          <div v-for="transfer in visible" :key="transfer.id" class="row">
+            <span
+              class="dir"
+              :title="transfer.direction === 'download' ? t('TransferQueue.download') : t('TransferQueue.upload')"
+            >
+              {{ transfer.direction === "download" ? "↓" : "↑" }}
+            </span>
 
-        <span class="name" :title="`${transfer.local}\n${transfer.remote}`">
-          {{ transfer.name }}
-        </span>
+            <span class="name" :title="`${transfer.local}\n${transfer.remote}`">
+              {{ transfer.name }}
+            </span>
 
-        <!--
-          The bar is the state for a running transfer and the outcome for one
-          that stopped, so it stays on screen either way rather than being
-          swapped for a word.
-        -->
-        <Progress
-          :value="percent(transfer)"
-          :label="transfer.name"
-          size="xs"
-          hide-label
-          :show-value="false"
-          :status="transfer.status === 'error' ? 'danger' : transfer.status === 'cancelled' ? 'neutral' : undefined"
-          :bar-text="barText(transfer)"
-        />
-
-        <span class="figure">
-          {{ formatBytes(transfer.transferred, true) }}
-          <span v-if="transfer.size" class="muted">/ {{ formatBytes(transfer.size, true) }}</span>
-        </span>
-
-        <span
-          v-if="stalled(transfer) !== null"
-          class="figure stalled"
-          :title="t('TransferQueue.stalledTitle')"
-        >
-          {{ t("TransferQueue.stalled", { time: formatDuration(stalled(transfer) ?? 0) }) }}
-        </span>
-        <span v-else class="figure muted">{{
-          transfer.status === "running" ? formatSpeed(speed(transfer)) : ""
-        }}</span>
-
-        <!-- Elapsed and estimated side by side: the second only means
-             something next to the first. -->
-        <span class="figure muted">
-          {{ transfer.startedAt === undefined ? "–" : formatDuration(elapsed(transfer)) }}
-          <template v-if="remaining(transfer) !== null">
-            / ~{{ formatDuration(remaining(transfer) ?? 0) }}
-          </template>
-        </span>
-
-        <span class="actions">
-          <template v-if="transfer.status === 'running' || transfer.status === 'queued'">
-            <IconButton
-              :icon="X"
-              :label="t('common.cancel')"
-              :title="t('common.cancel')"
-              variant="text"
+            <!--
+              The bar is the state for a running transfer and the outcome for one
+              that stopped, so it stays on screen either way rather than being
+              swapped for a word.
+            -->
+            <Progress
+              :value="percent(transfer)"
+              :label="transfer.name"
               size="xs"
-              @click="emit('cancel', transfer.id)"
+              hide-label
+              :show-value="false"
+              :status="transfer.status === 'error' ? 'danger' : transfer.status === 'cancelled' ? 'neutral' : undefined"
+              :bar-text="barText(transfer)"
             />
-          </template>
-          <!--
-            Two verbs, because these are the rows that stay: one carries on
-            from where the transfer stopped, the other gives it up — and says
-            so, since what it throws away is what "try again" would
-            have continued from.
-          -->
-          <template v-else>
-            <IconButton
-              :icon="RotateCw"
-              :label="t('TransferQueue.retry')"
-              :title="t('TransferQueue.retryTitle')"
-              variant="text"
-              size="xs"
-              @click="emit('retry', transfer.id)"
-            />
-            <IconButton
-              :icon="X"
-              :label="t('TransferQueue.dismiss')"
-              :title="t('TransferQueue.dismissTitle')"
-              variant="text"
-              size="xs"
-              @click="emit('dismiss', transfer.id)"
-            />
-          </template>
-        </span>
+
+            <span class="figure">
+              {{ formatBytes(transfer.transferred, true) }}
+              <span v-if="transfer.size" class="muted">/ {{ formatBytes(transfer.size, true) }}</span>
+            </span>
+
+            <span
+              v-if="stalled(transfer) !== null"
+              class="figure stalled"
+              :title="t('TransferQueue.stalledTitle')"
+            >
+              {{ t("TransferQueue.stalled", { time: formatDuration(stalled(transfer) ?? 0) }) }}
+            </span>
+            <span v-else class="figure muted">{{
+              transfer.status === "running" ? formatSpeed(speed(transfer)) : ""
+            }}</span>
+
+            <!-- Elapsed and estimated side by side: the second only means
+                 something next to the first. -->
+            <span class="figure muted">
+              {{ transfer.startedAt === undefined ? "–" : formatDuration(elapsed(transfer)) }}
+              <template v-if="remaining(transfer) !== null">
+                / ~{{ formatDuration(remaining(transfer) ?? 0) }}
+              </template>
+            </span>
+
+            <span class="actions">
+              <template v-if="transfer.status === 'running' || transfer.status === 'queued'">
+                <IconButton
+                  :icon="X"
+                  :label="t('common.cancel')"
+                  :title="t('common.cancel')"
+                  variant="text"
+                  size="xs"
+                  @click="emit('cancel', transfer.id)"
+                />
+              </template>
+              <!--
+                Two verbs, because these are the rows that stay: one carries on
+                from where the transfer stopped, the other gives it up — and says
+                so, since what it throws away is what "try again" would
+                have continued from.
+              -->
+              <template v-else>
+                <IconButton
+                  :icon="RotateCw"
+                  :label="t('TransferQueue.retry')"
+                  :title="t('TransferQueue.retryTitle')"
+                  variant="text"
+                  size="xs"
+                  @click="emit('retry', transfer.id)"
+                />
+                <IconButton
+                  :icon="X"
+                  :label="t('TransferQueue.dismiss')"
+                  :title="t('TransferQueue.dismissTitle')"
+                  variant="text"
+                  size="xs"
+                  @click="emit('dismiss', transfer.id)"
+                />
+              </template>
+            </span>
+          </div>
+        </div>
       </div>
 
       <p v-if="!transfers.length" class="empty">
@@ -270,7 +337,7 @@ function barText(transfer: Transfer): string {
     <!-- Out of the rows and onto its own line: an error message is a sentence,
          and a sentence does not fit in a table cell. -->
     <Alert
-      v-for="failed in transfers.filter((entry) => entry.error)"
+      v-for="failed in failures.slice(0, SHOWN_FAILURES)"
       :key="`e-${failed.id}`"
       class="failure"
       status="danger"
@@ -279,6 +346,9 @@ function barText(transfer: Transfer): string {
     >
       <strong>{{ failed.name }}:</strong> {{ failed.error }}
     </Alert>
+    <p v-if="failures.length > SHOWN_FAILURES" class="more-failures">
+      {{ t("TransferQueue.moreFailures", { n: failures.length - SHOWN_FAILURES }) }}
+    </p>
   </section>
 </template>
 
@@ -331,7 +401,14 @@ function barText(transfer: Transfer): string {
   overflow-y: auto;
 }
 
+.spacer-rows {
+  position: relative;
+}
+
+/* A fixed height, so the arithmetic above holds for every row. */
 .row {
+  box-sizing: border-box;
+  height: 1.9rem;
   display: grid;
   grid-template-columns: 1.1rem minmax(6rem, 1fr) minmax(7rem, 1.4fr) 11rem 7.5rem 9rem 4rem;
   align-items: center;
@@ -387,5 +464,12 @@ function barText(transfer: Transfer): string {
 .failure {
   padding: 0.25rem 0.6rem;
   word-break: break-word;
+}
+
+.more-failures {
+  margin: 0;
+  padding: 0.2rem 0.6rem 0.35rem;
+  font-size: 0.8rem;
+  color: var(--color-muted);
 }
 </style>
