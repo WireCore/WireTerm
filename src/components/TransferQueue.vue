@@ -43,6 +43,8 @@ const emit = defineEmits<{
   retry: [id: string];
   dismiss: [id: string];
   cancelAll: [];
+  /** The pointer is over the rows (true) or has left them; see `hold` above. */
+  hold: [held: boolean];
   "update:collapsed": [collapsed: boolean];
 }>();
 const { t } = useI18n();
@@ -245,7 +247,14 @@ function barText(transfer: Transfer): string {
       {{ t("TransferQueue.scanning", { n: scanned }, scanned) }}
     </p>
 
-    <div v-if="!collapsed" ref="rowsEl" class="rows" @scroll="measure">
+    <div
+      v-if="!collapsed"
+      ref="rowsEl"
+      class="rows"
+      @scroll="measure"
+      @pointerenter="emit('hold', true)"
+      @pointerleave="emit('hold', false)"
+    >
       <div class="spacer-rows" :style="{ height: `${transfers.length * rowHeight}px` }">
         <div class="window" :style="{ transform: `translateY(${first * rowHeight}px)` }">
           <div v-for="transfer in visible" :key="transfer.id" class="row">
@@ -317,7 +326,9 @@ function barText(transfer: Transfer): string {
                 so, since what it throws away is what "try again" would
                 have continued from.
               -->
-              <template v-else>
+              <!-- A finished row only lingers while the pointer holds the list
+                   still; there is nothing left to do with it. -->
+              <template v-else-if="transfer.status !== 'done'">
                 <IconButton
                   :icon="RotateCw"
                   :label="t('TransferQueue.retry')"

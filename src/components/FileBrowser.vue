@@ -120,7 +120,15 @@ const staleAsked = new Set<string>();
 const staleBusy = ref(false);
 const staleError = ref("");
 
-const transfers = ref<Transfer[]>([]);
+/**
+ * The queue, as one array that is replaced rather than changed in place.
+ *
+ * Shallow on purpose: a folder is thousands of entries, and a deep reactive
+ * array re-announced every element each time one finished and was spliced
+ * out from the front. Each transfer is reactive on its own (see `enqueue`),
+ * which is all its row needs.
+ */
+const transfers = shallowRef<Transfer[]>([]);
 const unlisten = shallowRef<UnlistenFn>();
 const unlistenFiles = shallowRef<UnlistenFn>();
 const unlistenSystem = shallowRef<UnlistenFn>();
@@ -965,14 +973,79 @@ async function move(side: Side, entries: FileEntry[], target: string) {
 const completed = ref(0);
 const completedBytes = ref(0);
 
+/**
+ * Every transfer on the list, by id. A progress event names one, and looking
+ * it up in a list of thousands on every event was part of what made the
+ * queue crawl.
+ */
+const byId = new Map<string, Transfer>();
+
+/**
+ * What is waiting to start, in order. Claimed from the front; a transfer that
+ * stopped waiting meanwhile — cancelled before its turn — is skipped there.
+ */
+const waiting: Transfer[] = [];
+
 function enqueue(batch: Transfer[]) {
   if (!batch.length) return;
   if (!transfers.value.length) {
     completed.value = 0;
     completedBytes.value = 0;
   }
-  transfers.value.push(...batch);
+  const added = batch.map((transfer) => reactive(transfer) as Transfer);
+  for (const transfer of added) byId.set(transfer.id, transfer);
+  transfers.value = [...transfers.value, ...added];
+  waiting.push(...added);
   pump();
+}
+
+/** The next transfer still waiting, taken off the front — or undefined. */
+function nextWaiting(take: boolean): Transfer | undefined {
+  while (waiting.length && waiting[0].status !== "queued") waiting.shift();
+  return take ? waiting.shift() : waiting[0];
+}
+
+// ---- Leaving the list ---------------------------------------------------------
+//
+// A finished transfer leaves the list, but not on its own and not while the
+// pointer is over the queue. One at a time, a folder of small files rewrote
+// the list dozens of times a second; and every row that left moved the ones
+// below it up under the pointer, so a click aimed at one row's button landed
+// on another's — or on nothing.
+
+/** Finished, and leaving with whatever else finishes in the next moment. */
+const leaving = new Set<Transfer>();
+let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+/** The pointer is over the rows: nothing moves until it leaves. */
+let held = false;
+
+function leave(transfer: Transfer) {
+  leaving.add(transfer);
+  scheduleLeave();
+}
+
+function scheduleLeave() {
+  if (leaveTimer === undefined && !held && leaving.size) {
+    leaveTimer = setTimeout(flushLeaving, 300);
+  }
+}
+
+function flushLeaving() {
+  leaveTimer = undefined;
+  if (held || !leaving.size) return;
+  transfers.value = transfers.value.filter((transfer) => !leaving.has(transfer));
+  for (const transfer of leaving) byId.delete(transfer.id);
+  leaving.clear();
+}
+
+function hold(on: boolean) {
+  held = on;
+  if (on) {
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
+  } else {
+    scheduleLeave();
+  }
 }
 
 /**
@@ -984,9 +1057,10 @@ function enqueue(batch: Transfer[]) {
  * keeps abandoned ones from piling up in the directory.
  */
 function dismiss(id: string) {
-  const transfer = transfers.value.find((entry) => entry.id === id);
-  transfers.value = transfers.value.filter((entry) => entry.id !== id);
+  const transfer = byId.get(id);
   if (!transfer) return;
+  byId.delete(id);
+  transfers.value = transfers.value.filter((entry) => entry !== transfer);
 
   api
     .discard(transfer.direction, transfer.local, transfer.remote)
@@ -1018,10 +1092,7 @@ let running = 0;
  * workers once and for all.
  */
 function pump() {
-  while (
-    running < transferSettings.maxParallel &&
-    transfers.value.some((transfer) => transfer.status === "queued")
-  ) {
+  while (running < transferSettings.maxParallel && nextWaiting(false)) {
     running += 1;
     void worker().finally(() => {
       running -= 1;
@@ -1041,14 +1112,12 @@ watch(() => transferSettings.maxParallel, pump);
 /**
  * Claims one queued transfer at a time and runs it to the end.
  *
- * `find` and `run`'s own first line — marking the transfer "running" — happen
- * with no `await` between them, so two workers calling this back to back
- * cannot both claim the same one: whichever runs first has already changed
- * its status by the time the other's `find` looks at it.
+ * Taking one off the front of `waiting` claims it: no two workers can take
+ * the same one, and `pump` calls this synchronously up to its first `await`.
  */
 async function worker() {
   for (;;) {
-    const next = transfers.value.find((entry) => entry.status === "queued");
+    const next = nextWaiting(true);
     if (!next) return;
     await run(next);
   }
@@ -1071,12 +1140,11 @@ async function run(transfer: Transfer) {
     // A server that would not say how big the file was: now we know.
     if (!transfer.size) transfer.size = moved;
     transfer.status = "done";
-    // Off the list straight away. It is counted in the header instead, so a
-    // long queue shows what is left rather than what is behind it.
+    // Off the list. It is counted in the header instead, so a long queue
+    // shows what is left rather than what is behind it.
     completed.value += 1;
     completedBytes.value += moved;
-    const at = transfers.value.indexOf(transfer);
-    if (at >= 0) transfers.value.splice(at, 1);
+    leave(transfer);
   } catch (e) {
     const message = String(e);
     const stopped = message.includes(CANCELLED);
@@ -1088,7 +1156,7 @@ async function run(transfer: Transfer) {
 }
 
 function cancel(id: string) {
-  const transfer = transfers.value.find((entry) => entry.id === id);
+  const transfer = byId.get(id);
   if (!transfer) return;
   // One that has not started yet never reaches the backend, so there is
   // nothing there to stop.
@@ -1106,13 +1174,14 @@ function cancelAll() {
 }
 
 function retry(id: string) {
-  const transfer = transfers.value.find((entry) => entry.id === id);
+  const transfer = byId.get(id);
   if (!transfer) return;
   transfer.status = "queued";
   transfer.transferred = 0;
   transfer.startedAt = undefined;
   transfer.elapsed = undefined;
   transfer.error = undefined;
+  waiting.push(transfer);
   pump();
 }
 
@@ -1330,7 +1399,7 @@ onMounted(async () => {
   unlisten.value = await listen<{ id: string; transferred: number; total: number }>(
     progressEvent(props.sessionId),
     (event) => {
-      const transfer = transfers.value.find((entry) => entry.id === event.payload.id);
+      const transfer = byId.get(event.payload.id);
       if (!transfer) return;
       if (event.payload.transferred !== transfer.transferred) transfer.movedAt = performance.now();
       transfer.transferred = event.payload.transferred;
@@ -1374,6 +1443,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(leaveTimer);
   unlisten.value?.();
   unlistenFiles.value?.();
   unlistenSystem.value?.();
@@ -1531,6 +1601,7 @@ onBeforeUnmount(() => {
       @retry="retry"
       @dismiss="dismiss"
       @cancel-all="cancelAll"
+      @hold="hold"
     />
 
     <!--
