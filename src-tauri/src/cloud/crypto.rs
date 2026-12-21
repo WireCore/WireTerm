@@ -361,6 +361,33 @@ pub fn recovery_label(code: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The test vectors of RFC 7748, 6.1. Keys made with one version of the
+    /// X25519 library are stored on the server and opened with whatever
+    /// version comes later, so the arithmetic must stay the standard's.
+    #[test]
+    fn x25519_matches_rfc_7748() {
+        fn bytes(hex: &str) -> [u8; 32] {
+            let mut out = [0u8; 32];
+            for (i, byte) in out.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
+            }
+            out
+        }
+        let alice = StaticSecret::from(bytes(
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+        ));
+        let bob = bytes("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+
+        assert_eq!(
+            PublicKey::from(&alice).to_bytes(),
+            bytes("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+        );
+        assert_eq!(
+            alice.diffie_hellman(&PublicKey::from(bob)).to_bytes(),
+            bytes("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+        );
+    }
+
     /// The parameters travel along. If the other side computes with different
     /// ones, a different key comes out — and the ciphertext fails to open for
     /// no apparent reason. That is why this states that they actually count.
