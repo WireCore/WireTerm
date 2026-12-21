@@ -29,7 +29,7 @@ use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use rust_i18n::t;
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Mutex;
@@ -39,7 +39,9 @@ use crate::files::{self, Entry, Listing};
 use crate::resume::{Partial, Partials};
 use crate::ssh::{Transport, Transports};
 use crate::storage::SshSettings;
-use crate::transfer::{Job, Reporter, Transfers, CANCELLED, CHUNK, WORKING_SUFFIX};
+use crate::transfer::{
+    Job, Reporter, Transfers, CANCELLED, CHUNK, PROGRESS_INTERVAL, WORKING_SUFFIX,
+};
 
 /// Per request, not per transfer. The default of ten seconds is tight on a
 /// slow link, and a timed-out request fails the whole transfer.
@@ -477,20 +479,89 @@ pub async fn sftp_chmod(
     Ok(result)
 }
 
+/// Deletes one entry, a directory with everything under it.
+///
+/// `operation_id` names the run, so "Cancel" can stop it ([`Transfers`]) and
+/// its progress can be told apart from another delete on the same tab.
 #[tauri::command]
 pub async fn sftp_remove(
+    app: AppHandle,
     state: State<'_, SftpState>,
+    transfers: State<'_, Transfers>,
     session_id: String,
     path: String,
     is_dir: bool,
+    operation_id: Option<String>,
 ) -> Result<(), String> {
     let sftp = state.session(&session_id).await?;
-    if is_dir {
-        remove_tree(&sftp, &path).await
-    } else {
-        sftp.remove_file(path.as_str())
+    if !is_dir {
+        return sftp
+            .remove_file(path.as_str())
             .await
-            .map_err(|e| t!("sftp.delete_failed", path = path, error = e).into_owned())
+            .map_err(|e| t!("sftp.delete_failed", path = path, error = e).into_owned());
+    }
+    let cancel = transfers.begin(&operation_id).await;
+    let mut progress = RemoveReporter::new(&app, &session_id, operation_id.as_deref());
+    let result = remove_tree(&sftp, &path, &cancel, &mut progress).await;
+    transfers.end(&operation_id).await;
+    result
+}
+
+/// Where a running delete reports how far it has got, per tab.
+pub fn remove_event(session_id: &str) -> String {
+    format!("remove:progress:{session_id}")
+}
+
+/// How far one delete has got, sent every so often while it runs.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveProgress {
+    operation_id: String,
+    /// Entries removed so far inside the tree being deleted.
+    removed: u64,
+    /// The one just removed, for the dialog to show what is happening.
+    current: String,
+}
+
+/// Reports a delete's progress, but not more often than a transfer's: a
+/// directory of small files goes at hundreds a second, and the dialog cannot
+/// draw anywhere near that often.
+struct RemoveReporter {
+    app: AppHandle,
+    event: String,
+    operation_id: Option<String>,
+    removed: u64,
+    last: std::time::Instant,
+}
+
+impl RemoveReporter {
+    fn new(app: &AppHandle, session_id: &str, operation_id: Option<&str>) -> Self {
+        Self {
+            app: app.clone(),
+            event: remove_event(session_id),
+            operation_id: operation_id.map(str::to_string),
+            removed: 0,
+            last: std::time::Instant::now(),
+        }
+    }
+
+    fn removed(&mut self, path: &str) {
+        self.removed += 1;
+        if self.last.elapsed() < PROGRESS_INTERVAL {
+            return;
+        }
+        self.last = std::time::Instant::now();
+        let Some(operation_id) = &self.operation_id else {
+            return;
+        };
+        let _ = self.app.emit(
+            &self.event,
+            RemoveProgress {
+                operation_id: operation_id.clone(),
+                removed: self.removed,
+                current: path.to_string(),
+            },
+        );
     }
 }
 
@@ -499,13 +570,29 @@ pub async fn sftp_remove(
 /// SFTP has no recursive remove, so the tree is walked here. Iteratively
 /// rather than recursively: an async function that calls itself has to box its
 /// own future, and a stack says the same thing without that.
-async fn remove_tree(sftp: &SftpSession, root: &str) -> Result<(), String> {
+///
+/// Checks `cancel` before every removal. What was deleted by then stays
+/// deleted — there is no undoing it — and the caller says so.
+async fn remove_tree(
+    sftp: &SftpSession,
+    root: &str,
+    cancel: &AtomicBool,
+    progress: &mut RemoveReporter,
+) -> Result<(), String> {
+    let stopped = || {
+        if cancel.load(Ordering::Relaxed) {
+            Err(CANCELLED.to_string())
+        } else {
+            Ok(())
+        }
+    };
     let mut pending = vec![root.to_string()];
     // Depth-first order, in which a directory always comes before everything
     // inside it — so deleting in reverse empties each one before removing it.
     let mut dirs = Vec::new();
 
     while let Some(dir) = pending.pop() {
+        stopped()?;
         let read = sftp
             .read_dir(dir.as_str())
             .await
@@ -522,18 +609,22 @@ async fn remove_tree(sftp: &SftpSession, root: &str) -> Result<(), String> {
             if item.metadata().is_dir() {
                 pending.push(path);
             } else {
+                stopped()?;
                 sftp.remove_file(path.as_str())
                     .await
                     .map_err(|e| t!("sftp.delete_failed", path = path, error = e).into_owned())?;
+                progress.removed(&path);
             }
         }
         dirs.push(dir);
     }
 
     for dir in dirs.into_iter().rev() {
+        stopped()?;
         sftp.remove_dir(dir.as_str())
             .await
             .map_err(|e| t!("sftp.delete_failed", path = dir, error = e).into_owned())?;
+        progress.removed(&dir);
     }
     Ok(())
 }

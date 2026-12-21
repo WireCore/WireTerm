@@ -5,7 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { Alert, Button, Spinner } from "@wirecore/wirelayer-vue";
+import { Alert, Button, Progress, Spinner } from "@wirecore/wirelayer-vue";
+import EditDialog from "./EditDialog.vue";
 import FilePane from "./FilePane.vue";
 import LinkDialog from "./LinkDialog.vue";
 import OverwriteDialog from "./OverwriteDialog.vue";
@@ -132,6 +133,7 @@ const transfers = shallowRef<Transfer[]>([]);
 const unlisten = shallowRef<UnlistenFn>();
 const unlistenFiles = shallowRef<UnlistenFn>();
 const unlistenSystem = shallowRef<UnlistenFn>();
+const unlistenRemove = shallowRef<UnlistenFn>();
 
 type Side = "local" | "remote";
 
@@ -305,36 +307,80 @@ const refreshLocal = () => (local.value ? openLocal(local.value.path, false) : P
 
 // ---- Create, rename, delete ------------------------------------------------
 
+// What went wrong is set after the refresh, not before: reading the directory
+// again clears the pane's error line, and took the message with it.
 async function remoteAction(run: () => Promise<unknown>) {
+  let failure = "";
   try {
     await run();
-    remoteError.value = "";
   } catch (e) {
-    remoteError.value = String(e);
+    failure = String(e);
   }
   await refreshRemote();
+  if (failure) remoteError.value = failure;
 }
 
 async function localAction(run: () => Promise<unknown>) {
+  let failure = "";
   try {
     await run();
-    localError.value = "";
   } catch (e) {
-    localError.value = String(e);
+    failure = String(e);
   }
   await refreshLocal();
+  if (failure) localError.value = failure;
 }
 
-/** Set while S3 deletes, the one protocol where it can be stopped. */
-const removing = ref<string | null>(null);
+/**
+ * A delete in progress, shown in a dialog while it runs.
+ *
+ * A folder of thousands of files takes thousands of requests over SFTP, and
+ * nothing on screen used to say that anything was happening. The dialog says
+ * which entry is being deleted, how many of the selected ones are done, and —
+ * where the backend reports it (SFTP) — how much of the current folder is
+ * gone. It only appears once a delete has taken a moment, so removing a single
+ * file does not flash it up.
+ */
+const deleting = ref<{
+  operation: string;
+  total: number;
+  done: number;
+  name: string;
+  /** Entries removed so far inside the folder being deleted. */
+  removed: number;
+  current: string;
+  visible: boolean;
+  cancelled: boolean;
+} | null>(null);
 
-function removeRemote(entries: FileEntry[]) {
-  const operation = remoteKind(props.settings) === "s3" ? newId() : undefined;
-  removing.value = operation ?? null;
-  return remoteAction(async () => {
+async function removeEntries(side: Side, entries: FileEntry[]) {
+  const operation = newId();
+  deleting.value = {
+    operation,
+    total: entries.length,
+    done: 0,
+    name: "",
+    removed: 0,
+    current: "",
+    visible: false,
+    cancelled: false,
+  };
+  const reveal = setTimeout(() => deleting.value && (deleting.value.visible = true), 400);
+
+  const act = side === "remote" ? remoteAction : localAction;
+  await act(async () => {
     try {
       for (const entry of entries) {
-        await api.remove(entry.path, entry.isDir, operation);
+        const run = deleting.value;
+        // Between entries is the only place a local delete or one over FTP
+        // can stop; SFTP and S3 also stop inside a folder.
+        if (!run || run.cancelled) throw CANCELLED;
+        run.name = entry.name;
+        run.removed = 0;
+        run.current = entry.path;
+        if (side === "remote") await api.remove(entry.path, entry.isDir, operation);
+        else await invoke("local_remove", { path: entry.path, isDir: entry.isDir });
+        run.done += 1;
       }
     } catch (e) {
       if (String(e).includes(CANCELLED)) {
@@ -342,17 +388,17 @@ function removeRemote(entries: FileEntry[]) {
       }
       throw e;
     } finally {
-      removing.value = null;
+      clearTimeout(reveal);
+      deleting.value = null;
     }
   });
 }
 
-function removeLocal(entries: FileEntry[]) {
-  return localAction(async () => {
-    for (const entry of entries) {
-      await invoke("local_remove", { path: entry.path, isDir: entry.isDir });
-    }
-  });
+function stopRemove() {
+  const run = deleting.value;
+  if (!run || run.cancelled) return;
+  run.cancelled = true;
+  cancelTransfer(run.operation).catch(() => {});
 }
 
 // ---- Drag and drop ---------------------------------------------------------
@@ -1409,6 +1455,15 @@ onMounted(async () => {
   unlistenSystem.value = await listen<RemoteSystem>(`system:${props.sessionId}`, (event) =>
     emit("system", event.payload),
   );
+  unlistenRemove.value = await listen<{ operationId: string; removed: number; current: string }>(
+    `remove:progress:${props.sessionId}`,
+    (event) => {
+      const run = deleting.value;
+      if (!run || event.payload.operationId !== run.operation) return;
+      run.removed = event.payload.removed;
+      run.current = event.payload.current;
+    },
+  );
 
   // Files dragged in from outside. Reported by Tauri rather than by the page,
   // because it holds the window's drop target — see "Drag and drop".
@@ -1447,6 +1502,7 @@ onBeforeUnmount(() => {
   unlisten.value?.();
   unlistenFiles.value?.();
   unlistenSystem.value?.();
+  unlistenRemove.value?.();
   // A drag interrupted by the tab closing would otherwise leave its listeners
   // and the body class behind.
   endDrag();
@@ -1526,7 +1582,7 @@ onBeforeUnmount(() => {
         @mkdir="(path) => localAction(() => invoke('local_mkdir', { path }))"
         @touch="(path) => localAction(() => invoke('local_create_file', { path }))"
         @rename="(from, to) => localAction(() => invoke('local_rename', { from, to }))"
-        @remove="removeLocal"
+        @remove="(entries) => removeEntries('local', entries)"
         @dragstart="(entries, x, y) => beginDrag('local', entries, x, y)"
         @select="owner = 'local'"
       />
@@ -1542,7 +1598,6 @@ onBeforeUnmount(() => {
         :listing="remote"
         :loading="remoteLoading || connecting"
         :error="connectError || remoteError"
-        :working="removing ? t('FileBrowser.deleting') : undefined"
         :drop-path="remoteDrop"
         :owner="owner"
         :transfer-label="t('FileBrowser.download')"
@@ -1553,14 +1608,13 @@ onBeforeUnmount(() => {
         @mkdir="(path) => remoteAction(() => api.mkdir(path))"
         @touch="(path) => remoteAction(() => api.createFile(path))"
         @rename="(from, to) => remoteAction(() => api.rename(from, to))"
-        @remove="removeRemote"
+        @remove="(entries) => removeEntries('remote', entries)"
         @dragstart="(entries, x, y) => beginDrag('remote', entries, x, y)"
         @select="owner = 'remote'"
         @chmod="chmodTarget = $event"
         @edit="openEdit"
         @link="linkTarget = $event"
         @settings="settingsOpen = true"
-        @stop="removing && cancelTransfer(removing)"
       />
 
       <!--
@@ -1649,6 +1703,37 @@ onBeforeUnmount(() => {
     />
 
     <TransferSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
+
+    <!-- Closing it is cancelling: there is nothing to go back to while the
+         entries are going, and the cross must not just hide the progress. -->
+    <EditDialog v-if="deleting?.visible" :title="t('common.delete')" @cancel="stopRemove">
+      <p class="delete-what">
+        {{ t("FileBrowser.deletingEntry", { name: deleting.name }) }}
+        <span v-if="deleting.total > 1" class="delete-muted">
+          {{ t("FileBrowser.deletingOf", { done: deleting.done + 1, total: deleting.total }) }}
+        </span>
+      </p>
+      <Progress
+        v-if="deleting.total > 1"
+        :value="deleting.done"
+        :max="deleting.total"
+        :label="t('common.delete')"
+        size="xs"
+        hide-label
+        :show-value="false"
+      />
+      <p v-if="deleting.removed" class="delete-muted">
+        {{ t("FileBrowser.deletedInside", { n: deleting.removed }, deleting.removed) }}
+      </p>
+      <p class="delete-current" :title="deleting.current">{{ deleting.current }}</p>
+
+      <template #actions>
+        <span class="delete-spacer"></span>
+        <Button variant="outline" :disabled="deleting.cancelled" @click="stopRemove">
+          {{ deleting.cancelled ? t("FileBrowser.stopping") : t("common.cancel") }}
+        </Button>
+      </template>
+    </EditDialog>
   </section>
 </template>
 
@@ -1780,6 +1865,31 @@ body.dragging {
   .loading {
     inset: 50% 0 0 0;
   }
+}
+
+.delete-what {
+  margin: 0 0 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+.delete-muted {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.delete-current {
+  margin: 0.35rem 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.delete-spacer {
+  flex: 1;
 }
 
 .loading-note {

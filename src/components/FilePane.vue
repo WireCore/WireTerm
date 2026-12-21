@@ -42,8 +42,6 @@ const props = defineProps<{
   listing: Listing | null;
   loading: boolean;
   error: string;
-  /** What a running operation is called, e.g. "deleting…" — with a way to stop it. */
-  working?: string;
   /** "Download" or "Upload" — the direction is the parent's business. */
   transferLabel: string;
   /** Offered as a picker where the platform has no single root; Windows only. */
@@ -101,8 +99,6 @@ const emit = defineEmits<{
   link: [entry: FileEntry];
   /** The gear was pressed. What it opens is the browser's business. */
   settings: [];
-  /** "Cancel" next to `working`. */
-  stop: [];
 }>();
 const { t } = useI18n();
 
@@ -888,11 +884,7 @@ function onKeydown(event: KeyboardEvent) {
     </ContextMenu>
 
     <footer class="status">
-      <span v-if="working">
-        {{ working }}
-        <Button variant="text" size="sm" @click="emit('stop')">{{ t("common.cancel") }}</Button>
-      </span>
-      <span v-else-if="loading">{{ t("FilePane.loading") }}</span>
+      <span v-if="loading">{{ t("FilePane.loading") }}</span>
       <span v-else-if="chosen.length">{{
         t("FilePane.selected", { n: chosen.length, total: entries.length })
       }}</span>
