@@ -851,8 +851,11 @@ function onKeydown(event: KeyboardEvent) {
   letter-spacing: 0.04em;
 }
 
+/* A width of its own: the select is `w-full` by default, and in this row that
+   took the whole bar and pushed the path field out of sight. */
 .roots {
   flex: 0 0 auto;
+  width: 7.5rem;
 }
 
 .path {
