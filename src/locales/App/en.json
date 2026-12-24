@@ -1,4 +1,9 @@
 {
   "noWorkspace": "No workspace yet",
-  "noWorkspaceHint": "Create one on the left with \"+\"."
+  "noWorkspaceHint": "Create one on the left with \"+\".",
+  "linkTitle": "Opened from WireCloud",
+  "linkSignIn": "To show this organization's workspace, sign in with WireCloud at the bottom left.",
+  "linkNotAdded": "The workspace “{name}” is not in the rail yet. Add it on the left with “+”.",
+  "linkNotFound": "There is no workspace for this organization in your accounts.",
+  "linkFailed": "The organization's workspace could not be looked up: {error}"
 }

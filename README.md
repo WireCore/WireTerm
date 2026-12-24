@@ -806,6 +806,17 @@ one; with several it shows a symbol. A dot in the corner reports the most urgent
 accounts — signed out weighs more than locked: one is solved with a password, the other stops
 the sync entirely.
 
+### Start link
+
+WireCloud opens the app with `wireterm://open`; the installers register the scheme, the AppImage
+does it itself at every start. `?org=<company ID>` additionally brings that company's workspace to
+the front. If it cannot be shown (not signed in, not in the rail yet), a hint says why. Any website
+can call the link, so it can do nothing else ([link.rs](src-tauri/src/link.rs)).
+
+The app runs only once: a second start brings the running window to the front and hands over its
+link. Development builds are exempt from this and do not register the scheme; to try a link, pass it
+as the only argument: `wireterm.exe "wireterm://open?org=…"`.
+
 ### Signing in with WireCloud
 
 Whether a backend has a sign-in of its own or hangs off WireCloud, it says itself:

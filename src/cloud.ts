@@ -54,6 +54,8 @@ export type WorkspaceOption = {
   role: Role;
   /** Whether this workspace is already in the rail here. */
   added: boolean;
+  /** The WireCloud company behind it, if any. */
+  wirecloudCompany: string | null;
 };
 
 export type MemberUser = { name: string; email: string };

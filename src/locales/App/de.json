@@ -1,4 +1,9 @@
 {
   "noWorkspace": "Noch kein Workspace",
-  "noWorkspaceHint": "Lege links über „+“ einen an."
+  "noWorkspaceHint": "Lege links über „+“ einen an.",
+  "linkTitle": "Aus WireCloud geöffnet",
+  "linkSignIn": "Melde dich unten links mit WireCloud an, um den Workspace dieser Organisation zu sehen.",
+  "linkNotAdded": "Der Workspace „{name}“ ist noch nicht in der Leiste. Füge ihn links über „+“ hinzu.",
+  "linkNotFound": "In deinen Konten gibt es keinen Workspace für diese Organisation.",
+  "linkFailed": "Der Workspace der Organisation ließ sich nicht ermitteln: {error}"
 }

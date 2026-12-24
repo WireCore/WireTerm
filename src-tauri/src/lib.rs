@@ -9,6 +9,7 @@ mod ftp;
 mod import;
 mod keys;
 mod known_hosts;
+mod link;
 mod local;
 mod local_secrets;
 mod locale;
@@ -32,7 +33,15 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Has to be the first plugin. Not in a development build: it shares the
+    // identifier with the installed app and would only bring that one forward.
+    #[cfg(not(debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        link::show_window(app)
+    }));
+    builder
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
@@ -59,9 +68,11 @@ pub fn run() {
         .manage(edit::EditWatchers::default())
         .manage(local::LocalTerminals::default())
         .manage(mcp::Mcp::default())
+        .manage(link::Pending::default())
         .setup(|app| {
             resume::sweep_on_start(app.handle());
             mcp::start_on_launch(app.handle());
+            link::listen(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -231,7 +242,8 @@ pub fn run() {
             mcp::mcp_configure,
             mcp::mcp_token,
             mcp::mcp_renew_token,
-            mcp::mcp_answer
+            mcp::mcp_answer,
+            link::link_take
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

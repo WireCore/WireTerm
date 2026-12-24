@@ -1302,6 +1302,8 @@ pub struct WorkspaceOption {
     pub role: Role,
     /// Whether this workspace is already in the sidebar here.
     pub added: bool,
+    /// The WireCloud company behind it, see [`WorkspaceRow`](model::WorkspaceRow).
+    pub wirecloud_company: Option<String>,
 }
 
 #[tauri::command]
@@ -1327,6 +1329,7 @@ pub async fn cloud_available_workspaces(
             name: row.name,
             kind: row.kind,
             role: row.role,
+            wirecloud_company: row.wirecloud_company,
         })
         .collect())
 }
