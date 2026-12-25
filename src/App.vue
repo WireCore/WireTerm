@@ -8,6 +8,7 @@ import WorkspaceOverview from "./components/WorkspaceOverview.vue";
 import ConnectionPane from "./components/ConnectionPane.vue";
 import SshTerminal from "./components/SshTerminal.vue";
 import SecretDialog from "./components/SecretDialog.vue";
+import { dialogsOpen } from "./components/EditDialog.vue";
 import HostKeyDialog from "./components/HostKeyDialog.vue";
 import McpConfirmDialog from "./components/McpConfirmDialog.vue";
 import VaultAccountDialog from "./components/VaultAccountDialog.vue";
@@ -17,13 +18,14 @@ import LocalVaultDialog from "./components/LocalVaultDialog.vue";
 import TabBar from "./components/TabBar.vue";
 import UpdateBanner from "./components/UpdateBanner.vue";
 import { availableUpdate, checkForUpdates, checkState } from "./updates";
-import { EmptyState, LocaleProvider } from "@wirecore/wirelayer-vue";
+import { Banner, EmptyState, LocaleProvider } from "@wirecore/wirelayer-vue";
 import { useVaults, vaultProblem } from "./vault";
 import { useI18n } from "vue-i18n";
 import { intlLocale } from "./i18n";
 import { answerSecret, SECRET_EVENT } from "./remote";
 import { checkSessions, trustHost, unlockWanted } from "./cloud";
 import { localVaultStatus, type LocalVaultStatus } from "./local-vault";
+import { LINK_EVENT, linkedWorkspace, takeLinkedCompany } from "./start-link";
 import { terminals } from "./terminals";
 import { answerConfirmation, confirmations, listenForMcp } from "./mcp";
 import {
@@ -390,12 +392,55 @@ const tabViews = computed<TabView[]>(() =>
 const vaultQuestion = ref<LocalVaultStatus | null>(null);
 
 async function vaultOpened() {
+  started.value = false;
   vaultQuestion.value = null;
   // Now the credentials open — and with them the sessions with a backend that
   // lay locked in the accounts file until now.
   await loadWorkspaces();
   await checkSessions().catch(() => []);
+  started.value = true;
 }
+
+// ---- Start link ------------------------------------------------------------
+//
+// WireCloud opens the app with `wireterm://open?org=…`. The organization's
+// workspace comes to the front once it can be looked up — and not underneath
+// an open dialog, which may be holding something from the one shown now.
+
+/** Workspaces and sessions are loaded. */
+const started = ref(false);
+const linkedCompany = ref<string | null>(null);
+const linkHint = ref("");
+let unlistenLink: UnlistenFn | undefined;
+
+const linkReady = computed(
+  () => started.value && !vaultQuestion.value && dialogsOpen.value === 0,
+);
+
+async function fetchLink() {
+  linkedCompany.value = (await takeLinkedCompany()) ?? linkedCompany.value;
+}
+
+watch([linkedCompany, linkReady], async ([company, ready]) => {
+  if (!company || !ready) return;
+  linkHint.value = "";
+  const target = await linkedWorkspace(company);
+  // A newer link or a dialog came in between; both run this again.
+  if (linkedCompany.value !== company || !linkReady.value) return;
+  linkedCompany.value = null;
+
+  if (target.state === "found") {
+    if (!workspaces.some((entry) => entry.id === target.id)) await loadWorkspaces();
+    selectWorkspace(target.id);
+    activeTabId.value = null;
+  } else if (target.state === "notAdded") {
+    linkHint.value = t("App.linkNotAdded", { name: target.name });
+  } else if (target.state === "failed") {
+    linkHint.value = t("App.linkFailed", { error: target.error });
+  } else {
+    linkHint.value = t(target.state === "signIn" ? "App.linkSignIn" : "App.linkNotFound");
+  }
+});
 
 onMounted(async () => {
   const vault = await localVaultStatus().catch(() => null);
@@ -408,6 +453,8 @@ onMounted(async () => {
     secretQueue.value.push(event.payload);
   });
   unlistenMcp = await listenForMcp();
+  unlistenLink = await listen(LINK_EVENT, fetchLink);
+  await fetchLink();
   await loadWorkspaces();
   workspaceId.value = initialWorkspaceId();
   restoreTabs();
@@ -424,12 +471,14 @@ onMounted(async () => {
     workspaceId.value = initialWorkspaceId();
   }
   startSyncing();
+  started.value = true;
 });
 
 onUnmounted(() => {
   unlistenHostKey?.();
   unlistenSecret?.();
   unlistenMcp?.();
+  unlistenLink?.();
   stopSyncing();
 });
 </script>
@@ -442,6 +491,15 @@ onUnmounted(() => {
 
       <div class="main">
         <UpdateBanner />
+        <Banner
+          v-if="linkHint"
+          variant="info"
+          :title="t('App.linkTitle')"
+          dismissible
+          @dismiss="linkHint = ''"
+        >
+          {{ linkHint }}
+        </Banner>
         <TabBar
           :tabs="tabViews"
           :active-id="activeTabId"
