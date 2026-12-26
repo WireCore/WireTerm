@@ -47,7 +47,7 @@ russh-sftp = "3.0.0"
 # on port 990 is considered outdated, but on existing servers it is often the
 # only thing offered. TLS runs on rustls with "ring", for the same reason as
 # russh above and so that both protocols use the same crypto.
-suppaftp = { version = "12.0.1", default-features = false, features = ["deprecated", "tokio", "tokio-rustls-ring"] }
+suppaftp = { version = "13.1.0", default-features = false, features = ["deprecated", "tokio", "tokio-rustls-ring"] }
 tokio-rustls = { version = "0.26.5", default-features = false, features = ["ring", "tls12"] }
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "logging"] }
 # The operating system's root certificates instead of a bundled list: a
