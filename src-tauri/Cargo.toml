@@ -73,7 +73,7 @@ bytes = "1.12.1"
 # rustls run on it — instead of two more crypto crates beside it.
 ring = "0.17.14"
 # S3's responses are XML, and so are its errors.
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 percent-encoding = "2.3.2"
 
 # ---- Bitwarden ---------------------------------------------------------------
